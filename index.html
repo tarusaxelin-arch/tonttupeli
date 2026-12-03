@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12261c">
+<title>Etsi tontut!</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #12261c; color: #fff;
+    height: 100dvh; display: flex; flex-direction: column; gap: 8px;
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+             max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    touch-action: manipulation;
+  }
+  .hud { display: flex; justify-content: space-between; gap: 6px; font-weight: 700; font-size: clamp(13px, 2vw, 18px); }
+  .hud span { background: rgba(255,255,255,.12); padding: 6px 12px; border-radius: 999px; white-space: nowrap; }
+  .timebar { height: 8px; background: rgba(255,255,255,.15); border-radius: 4px; overflow: hidden; flex: none; }
+  .timebar div { height: 100%; background: #e63946; transform-origin: left; transform: scaleX(1); }
+  .board {
+    position: relative; flex: 1; min-height: 0; border-radius: 14px; overflow: hidden;
+    background: #24402f center / cover no-repeat;
+  }
+  .elf {
+    position: absolute; width: var(--w); aspect-ratio: 258 / 395;
+    transform: translate(-50%, -50%) rotate(var(--rot)) scaleX(var(--flip));
+    background: url("kuvat/tonttu.png") center / contain no-repeat;
+    border: none; padding: 0; cursor: pointer; z-index: 2;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .elf::after { content: ""; position: absolute; inset: -12px; } /* isompi osuma-alue sormelle */
+  .elf.found { animation: pop .45s ease-out forwards; pointer-events: none; }
+  .elf.missed { pointer-events: none; filter: drop-shadow(0 0 6px #ffd166) drop-shadow(0 0 12px #ffd166); }
+  @keyframes pop { to { transform: translate(-50%, -70%) scale(1.6); opacity: 0; } }
+  .plus {
+    position: absolute; transform: translate(-50%, -50%); z-index: 3; pointer-events: none;
+    font-weight: 900; font-size: clamp(22px, 4vw, 34px); color: #ffd166; text-shadow: 0 2px 6px rgba(0,0,0,.7);
+    animation: rise .8s ease-out forwards;
+  }
+  @keyframes rise { to { transform: translate(-50%, -170%); opacity: 0; } }
+  .overlay {
+    position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 20px;
+    background: rgba(18, 38, 28, .9);
+  }
+  .overlay img { height: clamp(90px, 22vh, 180px); }
+  .overlay h1 { font-size: clamp(28px, 6vw, 54px); }
+  .overlay p { font-size: clamp(15px, 2.2vw, 19px); max-width: 560px; line-height: 1.45; opacity: .92; }
+  .overlay .big { font-size: clamp(44px, 10vw, 90px); font-weight: 900; color: #ffd166; line-height: 1; }
+  .overlay button {
+    font: inherit; font-weight: 800; font-size: clamp(17px, 2.4vw, 22px);
+    background: #e63946; color: #fff; border: none; border-radius: 999px;
+    padding: 14px 36px; cursor: pointer; box-shadow: 0 4px 0 #9d0208;
+  }
+  .overlay button:active { transform: translateY(3px); box-shadow: 0 1px 0 #9d0208; }
+  .overlay button:disabled { opacity: .5; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<div class="hud">
+  <span id="roundLabel">Kuva 1/4</span>
+  <span id="foundLabel">Löydetty 0/6</span>
+  <span id="scoreLabel">Pisteet 0</span>
+</div>
+<div class="timebar"><div id="timeFill"></div></div>
+
+<div class="board" id="board">
+  <div class="overlay" id="startScreen">
+    <img src="kuvat/tonttu.png" alt="">
+    <h1>Etsi tontut!</h1>
+    <p>Jokaiseen kuvaan on piilotettu 6 tonttua, ja aikaa on 5 sekuntia per kuva. Napauta niin monta tonttua kuin ehdit. Jokainen tonttu on yhden pisteen arvoinen.</p>
+    <button id="startBtn" disabled>Ladataan…</button>
+  </div>
+  <div class="overlay hidden" id="endScreen">
+    <h1>Peli päättyi!</h1>
+    <div class="big" id="finalScore">0/24</div>
+    <p id="finalText"></p>
+    <button id="againBtn">Pelaa uudelleen</button>
+  </div>
+</div>
+
+<script>
+/* ===== ASETUKSET =====
+   Taustat: kaikki listan kuvat ovat käytössä, ja peli arpoo niistä KUVIA kappaletta joka pelikerralle. */
+const TAUSTAT = ["kuvat/tausta1.jpg", "kuvat/tausta2.jpg", "kuvat/tausta3.jpg",
+                 "kuvat/tausta4.jpg", "kuvat/tausta5.jpg", "kuvat/tausta6.jpg"];
+const KUVIA = 4;          // kuvia per peli
+const TONTTUJA = 6;       // tonttuja per kuva
+const AIKA_MS = 5000;     // aika per kuva
+const KOKO = [0.045, 0.07];// tontun leveys suhteessa laudan lyhyempään sivuun
+const MIN_PX = 24;        // tontun minimileveys pikseleinä (osuma-alue on isompi)
+/* Piilotustavat: jokainen tonttu saa yhden satunnaisesti.
+   kurkkii = vain yläosa näkyy, reuna = puoliksi kuvan reunan takana,
+   haalea = läpikuultava ja sulautuu taustaan, pieni = tavallista pienempi */
+const PIILOTUS = ["kurkkii", "kurkkii", "reuna", "haalea", "haalea", "pieni"];
+/* ===================== */
+
+const $ = id => document.getElementById(id);
+const board = $("board");
+const rand = (a, b) => a + Math.random() * (b - a);
+const shuffle = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
+
+let order = [], round = 0, score = 0, found = 0, playing = false, timer = null, raf = null, t0 = 0;
+
+// Esilataa kuvat, jotta ne eivät välähdä tyhjinä
+Promise.all([...TAUSTAT, "kuvat/tonttu.png"].map(src => new Promise(res => {
+  const i = new Image(); i.onload = i.onerror = res; i.src = src;
+}))).then(() => { $("startBtn").disabled = false; $("startBtn").textContent = "Aloita"; });
+
+function placeElves() {
+  const W = board.clientWidth, H = board.clientHeight, base = Math.min(W, H);
+  const spots = [];
+  const tavat = shuffle(PIILOTUS);
+  for (let i = 0; i < TONTTUJA; i++) {
+    const tapa = tavat[i % tavat.length];
+    let w = Math.max(MIN_PX, base * rand(KOKO[0], KOKO[1]));
+    if (tapa === "pieni") w = Math.max(MIN_PX * 0.85, w * 0.7);
+    const h = w * 395 / 258;
+    let x, y, tries = 0;
+    do {
+      if (tapa === "reuna") {           // puoliksi kuvan reunan ulkopuolella
+        const side = Math.floor(Math.random() * 4);
+        x = side === 0 ? w * 0.05 : side === 1 ? W - w * 0.05 : rand(w, W - w);
+        y = side === 2 ? h * 0.1 : side === 3 ? H - h * 0.1 : rand(h, H - h);
+      } else {
+        x = rand(w * 0.7, W - w * 0.7); y = rand(h * 0.6, H - h * 0.6);
+      }
+      tries++;
+    } while (tries < 300 && spots.some(s => Math.hypot(s.x - x, s.y - y) < (s.w + w) * 1.1));
+    spots.push({ x, y, w });
+    const b = document.createElement("button");
+    b.className = "elf"; b.setAttribute("aria-label", "Tonttu");
+    b.style.left = (x / W * 100) + "%"; b.style.top = (y / H * 100) + "%";
+    b.style.setProperty("--w", w + "px");
+    b.style.setProperty("--rot", (tapa === "kurkkii" ? rand(-12, 12) : rand(-35, 35)) + "deg");
+    b.style.setProperty("--flip", Math.random() < .5 ? -1 : 1);
+    if (tapa === "kurkkii") b.style.clipPath = `inset(0 0 ${rand(45, 60).toFixed(0)}% 0)`;
+    if (tapa === "haalea") {
+      b.style.opacity = rand(0.45, 0.65).toFixed(2);
+      b.style.filter = `saturate(${rand(0.3, 0.6).toFixed(2)}) brightness(${rand(0.75, 1).toFixed(2)})`;
+    } else {
+      b.style.opacity = rand(0.75, 0.95).toFixed(2);
+      b.style.filter = `saturate(${rand(0.6, 0.9).toFixed(2)})`;
+    }
+    b.addEventListener("pointerdown", e => { e.preventDefault(); hit(b); });
+    board.appendChild(b);
+  }
+}
+
+function hit(b) {
+  if (!playing || b.classList.contains("found")) return;
+  b.classList.add("found");
+  score++; found++;
+  const p = document.createElement("div");
+  p.className = "plus"; p.textContent = "+1";
+  p.style.left = b.style.left; p.style.top = b.style.top;
+  board.appendChild(p);
+  setTimeout(() => p.remove(), 900);
+  if (navigator.vibrate) navigator.vibrate(30);
+  updateHud();
+  if (found === TONTTUJA) endRound();
+}
+
+function updateHud() {
+  $("roundLabel").textContent = `Kuva ${Math.min(round + 1, KUVIA)}/${KUVIA}`;
+  $("foundLabel").textContent = `Löydetty ${found}/${TONTTUJA}`;
+  $("scoreLabel").textContent = `Pisteet ${score}`;
+}
+
+function tick() {
+  const left = Math.max(0, 1 - (performance.now() - t0) / AIKA_MS);
+  $("timeFill").style.transform = `scaleX(${left})`;
+  if (playing && left > 0) raf = requestAnimationFrame(tick);
+}
+
+function startRound() {
+  found = 0;
+  board.querySelectorAll(".elf, .plus").forEach(e => e.remove());
+  board.style.backgroundImage = `url("${order[round]}")`;
+  placeElves();
+  updateHud();
+  playing = true; t0 = performance.now();
+  timer = setTimeout(endRound, AIKA_MS);
+  raf = requestAnimationFrame(tick);
+}
+
+function endRound() {
+  if (!playing) return;
+  playing = false; clearTimeout(timer); cancelAnimationFrame(raf);
+  $("timeFill").style.transform = "scaleX(0)";
+  board.querySelectorAll(".elf:not(.found)").forEach(e => {   // näytä löytymättömät kokonaan
+    e.style.filter = ""; e.style.clipPath = ""; e.style.opacity = 1; e.classList.add("missed");
+  });
+  setTimeout(() => { round++; round < KUVIA ? startRound() : endGame(); }, 1200);
+}
+
+function endGame() {
+  const max = KUVIA * TONTTUJA, r = score / max;
+  $("finalScore").textContent = `${score}/${max}`;
+  $("finalText").textContent =
+    r === 1   ? "Täydellinen! Yksikään tonttu ei jäänyt piiloon." :
+    r >= .75  ? "Tarkat silmät! Melkein kaikki tontut löytyivät." :
+    r >= .5   ? "Hyvä suoritus! Kokeile, saatko vielä enemmän." :
+                "Tontut ovat ovelia. Yritä uudelleen!";
+  $("endScreen").classList.remove("hidden");
+}
+
+function startGame() {
+  order = shuffle(TAUSTAT).slice(0, KUVIA);
+  round = 0; score = 0;
+  $("startScreen").classList.add("hidden");
+  $("endScreen").classList.add("hidden");
+  startRound();
+}
+
+$("startBtn").addEventListener("click", startGame);
+$("againBtn").addEventListener("click", startGame);
+board.style.backgroundImage = `url("${TAUSTAT[0]}")`;
+updateHud();
+</script>
+</body>
+</html>
