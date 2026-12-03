@@ -58,6 +58,17 @@
   }
   .overlay button:active { transform: translateY(3px); box-shadow: 0 1px 0 #9d0208; }
   .overlay button:disabled { opacity: .5; }
+  .mailform { display: flex; flex-direction: column; gap: 8px; width: min(100%, 420px); }
+  .mailform label { font-weight: 700; font-size: clamp(15px, 2.2vw, 18px); }
+  .mailform .row { display: flex; gap: 8px; }
+  .mailform input {
+    flex: 1; min-width: 0; font: inherit; font-size: 16px; /* 16px estää iOS-zoomauksen */
+    padding: 12px 14px; border-radius: 999px; border: 2px solid transparent; outline: none;
+  }
+  .mailform input:focus { border-color: #ffd166; }
+  .mailform .row button { padding: 12px 20px; font-size: 16px; background: #2d6a4f; box-shadow: 0 4px 0 #1b4332; }
+  .mailform small { opacity: .7; font-size: 12px; }
+  .mailmsg { min-height: 1.2em; font-weight: 700; color: #ffd166; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -81,6 +92,15 @@
     <h1>Peli päättyi!</h1>
     <div class="big" id="finalScore">0/24</div>
     <p id="finalText"></p>
+    <form id="mailForm" class="mailform hidden" novalidate>
+      <label for="email">Haluatko pisteet sähköpostiisi?</label>
+      <div class="row">
+        <input id="email" type="email" inputmode="email" autocomplete="email" placeholder="nimi@esimerkki.fi" required>
+        <button type="submit" id="sendBtn">Lähetä</button>
+      </div>
+      <small>Tallennamme osoitteen ja pisteet vain tätä joulukisaa varten.</small>
+      <div id="mailMsg" class="mailmsg" role="status"></div>
+    </form>
     <button id="againBtn">Pelaa uudelleen</button>
   </div>
 </div>
@@ -99,6 +119,8 @@ const MIN_PX = 24;        // tontun minimileveys pikseleinä (osuma-alue on isom
    kurkkii = vain yläosa näkyy, reuna = puoliksi kuvan reunan takana,
    haalea = läpikuultava ja sulautuu taustaan, pieni = tavallista pienempi */
 const PIILOTUS = ["kurkkii", "kurkkii", "reuna", "haalea", "haalea", "pieni"];
+/* Google Apps Script -verkkosovelluksen URL (ks. apps-script.gs). Tyhjä = lomake piilossa. */
+const PISTE_URL = "";
 /* ===================== */
 
 const $ = id => document.getElementById(id);
@@ -208,8 +230,28 @@ function endGame() {
     r >= .75  ? "Tarkat silmät! Melkein kaikki tontut löytyivät." :
     r >= .5   ? "Hyvä suoritus! Kokeile, saatko vielä enemmän." :
                 "Tontut ovat ovelia. Yritä uudelleen!";
+  $("mailMsg").textContent = "";
+  $("sendBtn").disabled = false;
+  $("mailForm").classList.toggle("hidden", !PISTE_URL);
   $("endScreen").classList.remove("hidden");
 }
+
+$("mailForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const email = $("email").value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { $("mailMsg").textContent = "Tarkista sähköpostiosoite."; return; }
+  $("sendBtn").disabled = true; $("mailMsg").textContent = "Lähetetään…";
+  const body = JSON.stringify({ email, score, max: KUVIA * TONTTUJA });
+  try {
+    const res = await fetch(PISTE_URL, { method: "POST", body }); // text/plain: ei CORS-esikyselyä
+    const out = await res.json();
+    if (out.ok) { $("mailMsg").textContent = "Pisteet lähetetty! Katso sähköpostisi."; return; }
+    $("mailMsg").textContent = out.error === "wait" ? "Odota hetki ja yritä uudelleen." : "Tarkista sähköpostiosoite.";
+  } catch {
+    $("mailMsg").textContent = "Lähetys ei onnistunut. Yritä uudelleen.";
+  }
+  $("sendBtn").disabled = false;
+});
 
 function startGame() {
   order = shuffle(TAUSTAT).slice(0, KUVIA);
